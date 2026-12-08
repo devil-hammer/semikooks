@@ -93,9 +93,18 @@ jobs:
           EXIT_STATUS=$(echo "$EXIT_EVENT" | jq -r '.status // empty')
           echo "Machine exit event: status=${EXIT_STATUS:-unknown} exit_code=${EXIT_CODE:-omitted}"
 
+          # Always capture recent app logs into the Actions transcript on
+          # failure paths. Previously we only fetched logs when Fly omitted
+          # exit_code, which left "exit_code=1" failures opaque in email/UI.
+          dump_recent_logs() {
+            echo "---- Recent Fly logs ($APP) ----"
+            flyctl logs -a "$APP" --no-tail || echo "(could not fetch Fly logs)"
+            echo "---- End Fly logs ----"
+          }
+
           if [ -n "$EXIT_CODE" ] && [ "$EXIT_CODE" != "0" ]; then
             echo "Outbox processor failed (exit_code=$EXIT_CODE)."
-            echo "Check Fly logs: fly logs -a $APP --no-tail"
+            dump_recent_logs
             exit 1
           fi
 
@@ -105,17 +114,17 @@ jobs:
               echo "Fly omitted exit_code; logs confirm clean exit (code 0)."
             elif echo "$RECENT_LOGS" | grep -Eq 'Main child exited normally with code: [1-9][0-9]*'; then
               echo "Outbox processor failed according to Fly logs."
-              echo "$RECENT_LOGS" | tail -40
+              echo "$RECENT_LOGS" | tail -80
               exit 1
             elif echo "$RECENT_LOGS" | grep -q 'Outbox processor failed'; then
               echo "Outbox processor failed according to Fly logs."
-              echo "$RECENT_LOGS" | tail -40
+              echo "$RECENT_LOGS" | tail -80
               exit 1
             elif [ "$EXIT_STATUS" = "stopped" ]; then
               echo "Fly omitted exit_code; machine stopped cleanly — treating as success."
             else
               echo "Could not confirm processor success (status=${EXIT_STATUS:-unknown})."
-              echo "Check Fly logs: fly logs -a $APP --no-tail"
+              echo "$RECENT_LOGS" | tail -80
               exit 1
             fi
           fi
