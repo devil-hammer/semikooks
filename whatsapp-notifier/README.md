@@ -63,11 +63,12 @@ fly machine stop <machine-id> -a surf-tracker-whatsapp-notifier
 
 **From a phone (recommended if you are on mobile):**
 
-1. GitHub → Actions → **Link WhatsApp Device** → Run workflow
-2. Enter your WhatsApp number as international digits (e.g. `61412345678`)
-3. Open the running job → **Summary** (or the live log) and copy the `XXXX-XXXX` pairing code
-4. On the same phone: WhatsApp → Linked devices → Link a device → **Link with phone number instead** → enter the code
-5. After it finishes, run **Process WhatsApp Outbox** (or wait up to ~10 minutes)
+1. Merge the PR that adds link mode (if it is not on `main` yet), then refresh Actions
+2. GitHub → Actions → **Process WhatsApp Outbox** → Run workflow
+3. Set **mode** to `link` and enter your WhatsApp number as international digits (e.g. `61412345678`)
+4. Open the running job → **Summary** (or the live log) and copy the `XXXX-XXXX` pairing code
+5. On the same phone: WhatsApp → Linked devices → Link a device → **Link with phone number instead** → enter the code
+6. After it finishes, run **Process WhatsApp Outbox** again with mode `process` (or wait up to ~10 minutes)
 
 **From a computer (QR in Fly logs):**
 
