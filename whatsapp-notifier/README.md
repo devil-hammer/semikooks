@@ -59,16 +59,29 @@ fly machines list -a surf-tracker-whatsapp-notifier
 fly machine stop <machine-id> -a surf-tracker-whatsapp-notifier
 ```
 
-### 6. First-time WhatsApp linking
+### 6. First-time / re-link WhatsApp
 
-Start the existing machine and watch logs for a QR code:
+**From a phone (recommended if you are on mobile):**
+
+1. GitHub → Actions → **Link WhatsApp Device** → Run workflow
+2. Enter your WhatsApp number as international digits (e.g. `61412345678`)
+3. Open the running job → **Summary** (or the live log) and copy the `XXXX-XXXX` pairing code
+4. On the same phone: WhatsApp → Linked devices → Link a device → **Link with phone number instead** → enter the code
+5. After it finishes, run **Process WhatsApp Outbox** (or wait up to ~10 minutes)
+
+**From a computer (QR in Fly logs):**
 
 ```bash
+fly secrets set WHATSAPP_LINK_UNTIL='2026-12-09T19:00:00+11:00' -a surf-tracker-whatsapp-notifier
 fly machine start <machine-id> -a surf-tracker-whatsapp-notifier
 fly logs -a surf-tracker-whatsapp-notifier
 ```
 
-Scan the QR code from WhatsApp → Settings → Linked Devices.
+Scan the QR code from WhatsApp → Linked devices. Clear the window when done:
+
+```bash
+fly secrets unset WHATSAPP_LINK_UNTIL -a surf-tracker-whatsapp-notifier
+```
 
 ## Configure main Surf Tracker API (Vercel)
 
