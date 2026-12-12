@@ -2,6 +2,23 @@ name: Process WhatsApp Outbox
 
 on:
   workflow_dispatch:
+    inputs:
+      mode:
+        description: 'process = send pending messages; link = pair WhatsApp from your phone'
+        type: choice
+        options:
+          - process
+          - link
+        default: process
+      phone_number:
+        description: 'For link mode only: WhatsApp number as international digits (e.g. 61412345678)'
+        required: false
+        type: string
+      link_minutes:
+        description: 'For link mode only: how many minutes the pairing window stays open'
+        required: false
+        default: '45'
+        type: string
   schedule:
     # Every 10 minutes
     - cron: '*/10 * * * *'
@@ -10,7 +27,155 @@ permissions:
   contents: read
 
 jobs:
+  link:
+    if: github.event_name == 'workflow_dispatch' && github.event.inputs.mode == 'link'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Set up flyctl
+        uses: superfly/flyctl-actions/setup-flyctl@master
+
+      - name: Start pairing window and wait for code
+        env:
+          FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
+          PHONE_RAW: ${{ inputs.phone_number }}
+          LINK_MINUTES: ${{ inputs.link_minutes }}
+        run: |
+          set -euo pipefail
+          APP=surf-tracker-whatsapp-notifier
+
+          PHONE=$(echo "$PHONE_RAW" | tr -cd '0-9')
+          if [ "${#PHONE}" -lt 10 ]; then
+            echo "Link mode needs your WhatsApp number as international digits (e.g. 61412345678)."
+            echo "Got: '${PHONE_RAW}'"
+            exit 1
+          fi
+
+          MINUTES=$(echo "${LINK_MINUTES:-45}" | tr -cd '0-9')
+          if [ -z "$MINUTES" ] || [ "$MINUTES" -lt 10 ] || [ "$MINUTES" -gt 120 ]; then
+            echo "link_minutes must be between 10 and 120 (got '${LINK_MINUTES}')"
+            exit 1
+          fi
+
+          LINK_UNTIL_UTC=$(date -u -d "+${MINUTES} minutes" +%Y-%m-%dT%H:%M:%SZ)
+          LINK_UNTIL_SYDNEY=$(TZ=Australia/Sydney date -d "$LINK_UNTIL_UTC" +%Y-%m-%dT%H:%M:%S%z)
+
+          MACHINE_ID=$(flyctl machines list -a "$APP" -j | jq -r '.[0].id // empty')
+          if [ -z "$MACHINE_ID" ]; then
+            echo "No Fly machine found. Deploy whatsapp-notifier first."
+            exit 1
+          fi
+
+          machine_state() {
+            flyctl machines list -a "$APP" -j | jq -r --arg id "$MACHINE_ID" '.[] | select(.id==$id) | .state'
+          }
+
+          wait_for_state() {
+            local want=$1
+            local deadline=$(( $(date +%s) + $2 ))
+            while [ "$(date +%s)" -lt "$deadline" ]; do
+              if [ "$(machine_state)" = "$want" ]; then
+                return 0
+              fi
+              sleep 5
+            done
+            return 1
+          }
+
+          echo "Using machine $MACHINE_ID"
+          echo "Opening pairing window until $LINK_UNTIL_UTC (Sydney: $LINK_UNTIL_SYDNEY)"
+          echo "Pairing phone ending …${PHONE: -3}"
+
+          flyctl secrets set \
+            "WHATSAPP_LINK_UNTIL=${LINK_UNTIL_UTC}" \
+            "WHATSAPP_PAIRING_PHONE=${PHONE}" \
+            -a "$APP"
+
+          STATE=$(machine_state)
+          if [ "$STATE" = "started" ] || [ "$STATE" = "starting" ]; then
+            echo "Stopping machine before link start (state=$STATE)..."
+            flyctl machine stop "$MACHINE_ID" -a "$APP" || true
+            wait_for_state stopped 180 || true
+          fi
+
+          flyctl machine start "$MACHINE_ID" -a "$APP"
+          echo "Machine started. Watching logs for pairing code..."
+
+          PAIR_CODE=""
+          DEADLINE=$(( $(date +%s) + (MINUTES * 60) ))
+          while [ "$(date +%s)" -lt "$DEADLINE" ]; do
+            LOGS=$(flyctl logs -a "$APP" --no-tail || true)
+
+            if [ -z "$PAIR_CODE" ]; then
+              PAIR_CODE=$(echo "$LOGS" | grep -Eo 'WhatsApp pairing code: [0-9]{4}-[0-9]{4}' | tail -1 | awk '{print $NF}' || true)
+              if [ -n "$PAIR_CODE" ]; then
+                {
+                  echo "## WhatsApp pairing code"
+                  echo ""
+                  echo "# \`$PAIR_CODE\`"
+                  echo ""
+                  echo "On your phone:"
+                  echo "1. WhatsApp → **Linked devices** → **Link a device**"
+                  echo "2. Tap **Link with phone number instead**"
+                  echo "3. Enter \`$PAIR_CODE\`"
+                  echo ""
+                  echo "Window open until **$LINK_UNTIL_SYDNEY** (Australia/Sydney)."
+                } >> "$GITHUB_STEP_SUMMARY"
+                echo ""
+                echo "========================================"
+                echo "  PAIRING CODE: $PAIR_CODE"
+                echo "========================================"
+                echo "Enter it on your phone now (Linked devices → Link with phone number instead)."
+              fi
+            fi
+
+            if echo "$LOGS" | grep -q 'WhatsApp authenticated'; then
+              echo "WhatsApp authenticated."
+            fi
+            if echo "$LOGS" | grep -q 'WhatsApp client is ready\|WhatsApp init complete'; then
+              echo "WhatsApp session is ready."
+            fi
+            if echo "$LOGS" | grep -q 'WhatsApp is not linked'; then
+              echo "Linking window was rejected — check WHATSAPP_LINK_UNTIL / PAIRING_PHONE."
+              echo "$LOGS" | tail -40
+              exit 1
+            fi
+
+            STATE=$(machine_state)
+            if [ "$STATE" = "stopped" ]; then
+              echo "Machine stopped."
+              if [ -n "$PAIR_CODE" ]; then
+                echo "If you entered the code successfully, run this workflow again with mode=process (or wait for the schedule)."
+              elif echo "$LOGS" | grep -q 'Main child exited normally with code: 0\|No pending WhatsApp notifications\|WhatsApp init complete'; then
+                echo "Machine exited cleanly — session may already have been valid."
+              else
+                echo "Machine stopped before a pairing code was captured. Check Fly logs below:"
+                echo "$LOGS" | tail -60
+                exit 1
+              fi
+              break
+            fi
+
+            sleep 10
+          done
+
+          if [ "$(machine_state)" != "stopped" ]; then
+            echo "Pairing window ended; stopping machine."
+            flyctl machine stop "$MACHINE_ID" -a "$APP" || true
+            wait_for_state stopped 120 || true
+          fi
+
+          # Close the unattended linking window so scheduled runs cannot spam prompts.
+          flyctl secrets unset WHATSAPP_LINK_UNTIL -a "$APP" || true
+          echo "Cleared WHATSAPP_LINK_UNTIL."
+
+          {
+            echo ""
+            echo "## Done"
+            echo "Pairing window closed. Confirm Linked devices shows **Google Chrome (Linux)** with a fresh Last active time, then run this workflow again with mode **process** (or wait for the schedule)."
+          } >> "$GITHUB_STEP_SUMMARY"
+
   process:
+    if: github.event_name != 'workflow_dispatch' || github.event.inputs.mode != 'link'
     runs-on: ubuntu-latest
     steps:
       - name: Set up flyctl
@@ -93,9 +258,18 @@ jobs:
           EXIT_STATUS=$(echo "$EXIT_EVENT" | jq -r '.status // empty')
           echo "Machine exit event: status=${EXIT_STATUS:-unknown} exit_code=${EXIT_CODE:-omitted}"
 
+          # Always capture recent app logs into the Actions transcript on
+          # failure paths. Previously we only fetched logs when Fly omitted
+          # exit_code, which left "exit_code=1" failures opaque in email/UI.
+          dump_recent_logs() {
+            echo "---- Recent Fly logs ($APP) ----"
+            flyctl logs -a "$APP" --no-tail || echo "(could not fetch Fly logs)"
+            echo "---- End Fly logs ----"
+          }
+
           if [ -n "$EXIT_CODE" ] && [ "$EXIT_CODE" != "0" ]; then
             echo "Outbox processor failed (exit_code=$EXIT_CODE)."
-            echo "Check Fly logs: fly logs -a $APP --no-tail"
+            dump_recent_logs
             exit 1
           fi
 
@@ -105,17 +279,17 @@ jobs:
               echo "Fly omitted exit_code; logs confirm clean exit (code 0)."
             elif echo "$RECENT_LOGS" | grep -Eq 'Main child exited normally with code: [1-9][0-9]*'; then
               echo "Outbox processor failed according to Fly logs."
-              echo "$RECENT_LOGS" | tail -40
+              echo "$RECENT_LOGS" | tail -80
               exit 1
             elif echo "$RECENT_LOGS" | grep -q 'Outbox processor failed'; then
               echo "Outbox processor failed according to Fly logs."
-              echo "$RECENT_LOGS" | tail -40
+              echo "$RECENT_LOGS" | tail -80
               exit 1
             elif [ "$EXIT_STATUS" = "stopped" ]; then
               echo "Fly omitted exit_code; machine stopped cleanly — treating as success."
             else
               echo "Could not confirm processor success (status=${EXIT_STATUS:-unknown})."
-              echo "Check Fly logs: fly logs -a $APP --no-tail"
+              echo "$RECENT_LOGS" | tail -80
               exit 1
             fi
           fi

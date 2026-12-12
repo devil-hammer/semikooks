@@ -59,16 +59,30 @@ fly machines list -a surf-tracker-whatsapp-notifier
 fly machine stop <machine-id> -a surf-tracker-whatsapp-notifier
 ```
 
-### 6. First-time WhatsApp linking
+### 6. First-time / re-link WhatsApp
 
-Start the existing machine and watch logs for a QR code:
+**From a phone (recommended if you are on mobile):**
+
+1. Merge the PR that adds link mode (if it is not on `main` yet), then refresh Actions
+2. GitHub → Actions → **Process WhatsApp Outbox** → Run workflow
+3. Set **mode** to `link` and enter your WhatsApp number as international digits (e.g. `61412345678`)
+4. Open the running job → **Summary** (or the live log) and copy the `XXXX-XXXX` pairing code
+5. On the same phone: WhatsApp → Linked devices → Link a device → **Link with phone number instead** → enter the code
+6. After it finishes, run **Process WhatsApp Outbox** again with mode `process` (or wait up to ~10 minutes)
+
+**From a computer (QR in Fly logs):**
 
 ```bash
+fly secrets set WHATSAPP_LINK_UNTIL='2026-12-09T19:00:00+11:00' -a surf-tracker-whatsapp-notifier
 fly machine start <machine-id> -a surf-tracker-whatsapp-notifier
 fly logs -a surf-tracker-whatsapp-notifier
 ```
 
-Scan the QR code from WhatsApp → Settings → Linked Devices.
+Scan the QR code from WhatsApp → Linked devices. Clear the window when done:
+
+```bash
+fly secrets unset WHATSAPP_LINK_UNTIL -a surf-tracker-whatsapp-notifier
+```
 
 ## Configure main Surf Tracker API (Vercel)
 
@@ -114,14 +128,24 @@ After pushing this workflow, you can also run it manually from GitHub → Action
 
 ## Troubleshooting
 
-- **No messages sent / Action succeeds but nothing posts**
-  - Check Fly logs: `fly logs -a surf-tracker-whatsapp-notifier --no-tail`
+- **GitHub Action failing every cycle / no WhatsApp posts**
+  - Open the failed Action run and check the **Recent Fly logs** section
+  - If logs say `WhatsApp is not linked (session missing or logged out)`, the
+    WhatsApp Web session on the Fly volume was logged out. Relink:
+    1. Set a short linking window on the machine, e.g.
+       `fly secrets set WHATSAPP_LINK_UNTIL='2026-12-09T12:00:00+11:00' -a surf-tracker-whatsapp-notifier`
+       (use a timestamp ~30–60 minutes ahead in Sydney time)
+    2. Start the machine and watch logs:
+       `fly machine start <machine-id> -a surf-tracker-whatsapp-notifier`
+       `fly logs -a surf-tracker-whatsapp-notifier`
+    3. Scan the QR (or enter the pairing code if `WHATSAPP_PAIRING_PHONE` is set)
+    4. Confirm Linked devices still shows the notifier after it stops
   - If you see `Connection string: your-neon-connection-string`, the Fly secret
     was set to the README placeholder. Replace it with the real Neon URL.
   - Check outbox rows in Postgres (`status`, `attempts`, `last_error`)
   - Confirm GitHub Action runs are succeeding *and* the machine exit code is `0`
 - **QR code appears again**
-  - Re-link device from WhatsApp mobile app
+  - Re-link device from WhatsApp mobile app (see steps above)
   - Confirm `/data` volume is mounted
 - **`No unattached volumes in region 'iad'`**
   - The old workflow tried to create a *new* machine. The volume is already attached to the existing one.
